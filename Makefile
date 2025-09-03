@@ -21,7 +21,7 @@
 #   - Or manually deploy Rook (not handled by this Makefile)
 #
 # Requirements:
-#   - Go 1.21+
+#   - Go 1.25+
 #   - docker (or compatible)
 #   - kubectl, aws cli
 #   - envsubst (optional, enhances image substitution)

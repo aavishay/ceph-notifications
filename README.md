@@ -51,7 +51,7 @@ Install locally:
 - `git`
 - `aws` CLI v2 (for S3 operations)
 - `bash` (script uses bash features)
-- `Go` 1.21+ (only needed if you want to build locally outside the Dockerfile)
+- `Go` 1.25+ (only needed if you want to build locally outside the Dockerfile)
 
 Recommended machine resources (for smooth Ceph operation):
 

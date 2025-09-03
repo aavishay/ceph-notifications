@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,6 +113,10 @@ type config struct {
 	LogEventBody    bool
 	LogRemoteAddr   bool
 	RequireAuth     string
+	ReadTimeout     time.Duration
+	WriteTimeout    time.Duration
+	IdleTimeout     time.Duration
+	RateLimitRPS    int
 }
 
 func loadConfig() config {
@@ -127,6 +132,10 @@ func loadConfig() config {
 		LogEventBody:    strings.EqualFold(getEnv("LOG_EVENT_BODY", "false"), "true"),
 		LogRemoteAddr:   !strings.EqualFold(getEnv("LOG_REMOTE_ADDR", "true"), "false"),
 		RequireAuth:     getEnv("REQUIRE_AUTH_TOKEN", ""),
+		ReadTimeout:     getEnvDuration("READ_TIMEOUT", 30*time.Second),
+		WriteTimeout:    getEnvDuration("WRITE_TIMEOUT", 30*time.Second),
+		IdleTimeout:     getEnvDuration("IDLE_TIMEOUT", 120*time.Second),
+		RateLimitRPS:    int(getEnvInt64("RATE_LIMIT_RPS", 100)),
 	}
 	return cfg
 }
@@ -281,7 +290,8 @@ func main() {
 		}
 
 		if cfg.RequireAuth != "" {
-			if r.Header.Get("X-Auth-Token") != cfg.RequireAuth {
+			authHeader := r.Header.Get("X-Auth-Token")
+			if subtle.ConstantTimeCompare([]byte(authHeader), []byte(cfg.RequireAuth)) != 1 {
 				atomic.AddUint64(&totalAuthFailures, 1)
 				logr.Error("auth failure", "req_id", reqID)
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -379,8 +389,12 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           loggingMiddleware(mux, logr),
+		Handler:           securityMiddleware(loggingMiddleware(mux, logr)),
+		ReadTimeout:       cfg.ReadTimeout,
+		WriteTimeout:      cfg.WriteTimeout,
+		IdleTimeout:       cfg.IdleTimeout,
 		ReadHeaderTimeout: 5 * time.Second,
+		MaxHeaderBytes:    8192, // 8KB max headers
 	}
 
 	// Start server
@@ -482,6 +496,38 @@ func remoteHost(r *http.Request) string {
 
 func headerKeyToToken(k string) string {
 	return strings.ToLower(strings.ReplaceAll(k, "-", "_"))
+}
+
+// securityMiddleware adds security headers and basic protections
+func securityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Security headers
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-XSS-Protection", "1; mode=block")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+
+		// Remove server information
+		w.Header().Set("Server", "")
+
+		// Basic request validation
+		if len(r.URL.Path) > 1024 {
+			http.Error(w, "URI too long", http.StatusRequestURITooLong)
+			return
+		}
+
+		// Only allow specific methods
+		switch r.Method {
+		case http.MethodGet, http.MethodPost, http.MethodHead:
+			// allowed
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
 }
 
 // genUUID generates a RFC4122 version 4 UUID using crypto/rand without external deps.

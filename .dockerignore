@@ -1,0 +1,108 @@
+# .dockerignore - Security-focused exclusions for container builds
+
+# Version control
+.git/
+.gitignore
+.gitattributes
+
+# CI/CD and development files
+.github/
+.vscode/
+.idea/
+*.iml
+
+# Documentation (not needed in container)
+README.md
+CHANGELOG.md
+LICENSE
+docs/
+*.md
+
+# Test files and data
+*_test.go
+test/
+tests/
+testdata/
+coverage.*
+*.test
+*.out
+*.prof
+
+# Build artifacts and caches
+bin/
+build/
+dist/
+out/
+target/
+.cache/
+node_modules/
+
+# Environment and secrets
+.env
+.env.*
+*.key
+*.pem
+*.crt
+secrets/
+.secrets/
+
+# Development tools
+Makefile
+docker-compose*.yml
+Vagrantfile
+Dockerfile.*
+!Dockerfile
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+
+# Logs and temporary files
+*.log
+logs/
+tmp/
+temp/
+.tmp/
+
+# Kubernetes manifests (not needed in container)
+deploy/
+manifests/
+k8s/
+*.yaml
+*.yml
+!go.mod
+!go.sum
+
+# Scripts (not needed in runtime container)
+scripts/
+*.sh
+
+# Go specific
+vendor/
+go.work
+go.work.sum
+
+# Container scanning and security
+.trivyignore
+.hadolint.yaml
+.dockerfilelintrc
+
+# Archives
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.rar
+
+# Rook/Ceph temp files (if downloaded during build)
+rook/
+ceph-*/
+
+# Test payloads and mock data
+test-payload.json
+mock/
+fixtures/

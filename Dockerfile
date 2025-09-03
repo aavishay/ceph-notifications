@@ -21,7 +21,7 @@
 ############################
 # Stage 1: Build
 ############################
-FROM golang:1.21-bookworm AS builder
+FROM golang:1.25-bookworm AS builder
 
 WORKDIR /src
 
@@ -56,7 +56,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # Stage 2: Runtime
 ############################
 # Distroless base (includes CA certs & non-root user capability).
-FROM gcr.io/distroless/base-debian12:nonroot
+FROM gcr.io/distroless/base-debian12:nonroot-amd64
 
 # Copy binary
 COPY --from=builder /out/receiver /receiver
@@ -72,13 +72,20 @@ ENV PORT=8080 \
   METRICS_PATH=/metrics \
   MAX_BODY_BYTES=1048576 \
   SHUTDOWN_TIMEOUT=10s \
-  LOG_REMOTE_ADDR=true
+  LOG_REMOTE_ADDR=true \
+  GOMEMLIMIT=256MiB \
+  GOGC=100
+
+# If you want to enforce a shared auth token from RGW -> receiver,
+# uncomment and set: REQUIRE_AUTH_TOKEN="your-custom-value-here"
 
 # Labels
 LABEL org.opencontainers.image.title="ceph-notifications-receiver" \
   org.opencontainers.image.description="Ceph RGW bucket notification receiver (HTTP)" \
   org.opencontainers.image.source="https://github.com/example/ceph-notifications" \
-  org.opencontainers.image.licenses="Apache-2.0"
+  org.opencontainers.image.licenses="Apache-2.0" \
+  org.opencontainers.image.base.name="gcr.io/distroless/base-debian12:nonroot-amd64" \
+  org.opencontainers.image.vendor="ceph-notifications"
 
 # Run as nonroot (distroless provides user nobody / uid 65532)
 USER nonroot:nonroot
