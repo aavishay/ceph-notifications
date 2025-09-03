@@ -1,0 +1,371 @@
+#################################################################################################################
+# Define a cluster with settings that avoid the RBD kernel module requirement.
+# This is suitable for Minikube where we only need object storage (RGW) for HTTP webhook testing.
+# Based on cluster-test.yaml but with CSI drivers disabled and simpler storage config.
+#################################################################################################################
+apiVersion: ceph.rook.io/v1
+kind: CephCluster
+metadata:
+  name: rook-ceph
+  namespace: rook-ceph # namespace:cluster
+spec:
+  cephVersion:
+    # The container image used to launch the Ceph daemon pods (mon, mgr, osd, mds, rgw).
+    image: quay.io/ceph/ceph:v18.2.0
+    # Whether to allow unsupported versions of Ceph. Currently `quincy` is supported.
+    allowUnsupported: false
+  # The path on the host where configuration files will be persisted. Must be specified.
+  dataDirHostPath: /var/lib/rook
+  # Whether or not upgrade should continue even if a check fails
+  skipUpgradeChecks: false
+  # Whether or not continue if PGs are not clean during an upgrade
+  continueUpgradeAfterChecksEvenIfNotHealthy: false
+  # WaitTimeoutForHealthyOSDInMinutes defines the time (in minutes) the operator would wait before an OSD can be stopped for upgrade or restart.
+  waitTimeoutForHealthyOSDInMinutes: 10
+  mon:
+    # Set the number of mons to be started. Generally recommended to be 3.
+    # For test environments with limited resources, you can deploy a single mon with `count: 1`
+    count: 1
+    # The mons should be on unique nodes. For production, at least 3 nodes are recommended for this reason.
+    allowMultiplePerNode: true
+  mgr:
+    # When higher availability of the mgr is needed, increase the count to 2.
+    # In that case, one mgr will be active and one in standby. When Ceph updates which
+    # mgr is active, Rook will update the mgr services to match the active mgr.
+    count: 1
+    allowMultiplePerNode: true
+    modules:
+      # Several modules should not need to be included in this list. The "dashboard" and "monitoring" modules
+      # are already enabled by other settings in the cluster CR.
+      - name: pg_autoscaler
+        enabled: true
+  # enable the ceph dashboard for viewing cluster status
+  dashboard:
+    enabled: true
+    # serve the dashboard under a subpath (useful when you are accessing the dashboard via a reverse proxy)
+    # urlPrefix: /ceph-dashboard
+    # serve the dashboard at the given port.
+    # port: 8443
+    # serve the dashboard using SSL
+    ssl: true
+  # enable prometheus alerting for cluster
+  monitoring:
+    # requires Prometheus to be pre-installed
+    enabled: false
+  network:
+    connections:
+      # Whether to encrypt the data in transit across the wire to prevent eavesdropping the data on the network.
+      encryption:
+        enabled: false
+      # Whether to compress the data in transit across the wire. The default is not set.
+      compression:
+        enabled: false
+      # Whether to require msgr2 for cluster communication.
+      requireMsgr2: false
+  # enable the crash collector for ceph daemon crash collection
+  crashCollector:
+    disable: false
+  # enable log collector, daemons will log on files and rotate
+  logCollector:
+    enabled: false
+  # automate [data cleanup process](https://github.com/rook/rook/blob/master/Documentation/Storage-Configuration/ceph-teardown.md#delete-the-data-on-hosts) in cluster destruction.
+  cleanupPolicy:
+    confirmation: ""
+    sanitizeDisks:
+      method: quick
+      dataSource: zero
+      iteration: 1
+    allowUninstallWithVolumes: false
+  # To control where various services will be scheduled by kubernetes, use the placement configuration sections below.
+  placement:
+    all:
+      # nodeAffinity:
+      #   requiredDuringSchedulingIgnoredDuringExecution:
+      #     nodeSelectorTerms:
+      #     - matchExpressions:
+      #       - key: role
+      #         operator: In
+      #         values:
+      #         - storage-node
+      # topologySpreadConstraints:
+      # tolerations:
+      # - key: storage-node
+      #   operator: Exists
+      # podAffinity:
+      # podAntiAffinity:
+      # If blank, then rook will use the default, which is managed by the operator.
+      # topologySpreadConstraints:
+    mon:
+      # Set to allow single node clusters in test environments
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+          - matchExpressions:
+            - key: kubernetes.io/os
+              operator: In
+              values:
+              - linux
+      tolerations:
+      - effect: NoSchedule
+        key: node-role.kubernetes.io/control-plane
+        operator: Exists
+      - effect: NoSchedule
+        key: node-role.kubernetes.io/master
+        operator: Exists
+  priorityClassNames:
+    mon: system-node-critical
+    osd: system-node-critical
+    mgr: system-cluster-critical
+  storage: # cluster level storage configuration and selection
+    useAllNodes: true
+    useAllDevices: true
+    config:
+      osdsPerDevice: "1" # this value can be overridden at the node or device level
+    # Individual nodes and their config can be specified as well, but 'useAllNodes' above must be set to false. Then, only the named
+    # nodes below will be used as storage resources.  Each node's 'name' field should match their 'kubernetes.io/hostname' label.
+    # nodes:
+    #   - name: "172.17.4.201"
+    #     devices: # specific devices to use for storage can be specified for each node
+    #       - name: "sdb"
+    #       - name: "nvme01" # multiple osds can be created on high performance devices
+    #         config:
+    #           osdsPerDevice: "5"
+    #       - name: "/dev/disk/by-id/ata-ST4000DM004-2CV104_ZFN875DC" # devices can be specified using full udev paths
+    #     config: # configuration can be specified at the node level which overrides the cluster level config
+    #   - name: "172.17.4.301"
+    #     deviceFilter: "^sd."
+  # The section for configuring management of daemon disruptions during upgrade or fencing.
+  disruptionManagement:
+    # If true, the operator will create and manage PodDisruptionBudgets for OSD, Mon, RGW, and MDS daemons. OSD PDBs are managed dynamically
+    # via the strategy outlined in the [design](https://github.com/rook/rook/blob/master/design/ceph/ceph-managed-disruptionbudgets.md). The operator will
+    # block eviction of OSDs when the percentage of OSDs exceeds the `managedResources.osd.maxUnavailable` and the `managedResources.osd.maxUnavailable` will delay
+    # process of draining nodes. RGW and MDS PDBs are configured to allow only one replica down.
+    managePodBudgets: true
+    # A duration in minutes that determines how long an OSD will remain down before it is removed from the cluster. This prevents the cluster from creating osds
+    # on replacement devices before the node is truly offline.
+    osdMaintenanceTimeout: 30
+    # A duration in minutes that the operator will wait for the placement groups to become healthy (active+clean) after a drain of an OSD completes before
+    # proceeding with the next OSD. If timeout exceeds and PGs are not healthy, then the operator will stop the drain sequence and will not proceed with the next drain.
+    pgHealthCheckTimeout: 0
+    # machineDisruptionBudgetNamespace: openshift-machine-api
+    managedResources:
+      osd:
+        maxUnavailable: 1
+        # The duration between draining each OSD. If this delay is not specified, the osd drain will be immediate
+        # osdProcessTimeout: "15m"
+      mon:
+        maxUnavailable: 1
+        # The duration between failing over each mon. If this delay is not specified, the mon failover will be immediate
+        # monProcessTimeout: "15m"
+      rgw:
+        maxUnavailable: 1
+  # Security represents security settings
+  security:
+    kms: {}
+  # Configure the healthcheck
+  healthCheck:
+    daemonHealth:
+      mon:
+        disabled: false
+        interval: 45s
+      osd:
+        disabled: false
+        interval: 60s
+      status:
+        disabled: false
+        interval: 60s
+    livenessProbe:
+      mon:
+        disabled: false
+      mgr:
+        disabled: false
+      osd:
+        disabled: false
+  # Configure stretch cluster
+  #stretchCluster:
+    #failureDomainLabel: "failure-domain.beta.kubernetes.io/zone"
+    #subFailureDomain: "host"
+    #zones:
+    #- name: "zone-a"
+    #  arbiter: true
+    #- name: "zone-b"
+    #- name: "zone-c"
+  # CSI driver configuration - DISABLED for Minikube compatibility
+  csi:
+    # Disable RBD CSI driver to avoid kernel module requirements
+    cephfs:
+      enabled: false
+    rbd:
+      enabled: false
+    # Since we're disabling CSI drivers, also disable the CSI driver deployment
+    logLevel: 1
+    # Enable topology based provisioning.
+    enableCSITopology: false
+    # Enable read affinity for RBD volumes. Recommended to use CSITopology based provisioning for clusters with ReadAffinity enabled.
+    readAffinity:
+      enabled: false
+    # OMAP generator will generate the omap mapping between the PV name and the RBD image
+    # which helps CSI to identify the rbd images for CSI operations.
+    csiRBDProvisionerResource: |
+      - name : csi-provisioner
+        resource:
+          requests:
+            memory: 128Mi
+            cpu: 100m
+          limits:
+            memory: 256Mi
+            cpu: 200m
+      - name : csi-resizer
+        resource:
+          requests:
+            memory: 128Mi
+            cpu: 100m
+          limits:
+            memory: 256Mi
+            cpu: 200m
+      - name : csi-attacher
+        resource:
+          requests:
+            memory: 128Mi
+            cpu: 100m
+          limits:
+            memory: 256Mi
+            cpu: 200m
+      - name : csi-snapshotter
+        resource:
+          requests:
+            memory: 128Mi
+            cpu: 100m
+          limits:
+            memory: 256Mi
+            cpu: 200m
+      - name : csi-rbdplugin
+        resource:
+          requests:
+            memory: 512Mi
+            cpu: 250m
+          limits:
+            memory: 1Gi
+            cpu: 500m
+      - name : csi-omap-generator
+        resource:
+          requests:
+            memory: 512Mi
+            cpu: 250m
+          limits:
+            memory: 1Gi
+            cpu: 500m
+      - name : liveness-prometheus
+        resource:
+          requests:
+            memory: 128Mi
+            cpu: 50m
+          limits:
+            memory: 256Mi
+            cpu: 100m
+    csiCephFSProvisionerResource: |
+      - name : csi-provisioner
+        resource:
+          requests:
+            memory: 128Mi
+            cpu: 100m
+          limits:
+            memory: 256Mi
+            cpu: 200m
+      - name : csi-resizer
+        resource:
+          requests:
+            memory: 128Mi
+            cpu: 100m
+          limits:
+            memory: 256Mi
+            cpu: 200m
+      - name : csi-attacher
+        resource:
+          requests:
+            memory: 128Mi
+            cpu: 100m
+          limits:
+            memory: 256Mi
+            cpu: 200m
+      - name : csi-snapshotter
+        resource:
+          requests:
+            memory: 128Mi
+            cpu: 100m
+          limits:
+            memory: 256Mi
+            cpu: 200m
+      - name : csi-cephfsplugin
+        resource:
+          requests:
+            memory: 512Mi
+            cpu: 250m
+          limits:
+            memory: 1Gi
+            cpu: 500m
+      - name : liveness-prometheus
+        resource:
+          requests:
+            memory: 128Mi
+            cpu: 50m
+          limits:
+            memory: 256Mi
+            cpu: 100m
+    csiNFSProvisionerResource: |
+      - name : csi-provisioner
+        resource:
+          requests:
+            memory: 128Mi
+            cpu: 100m
+          limits:
+            memory: 256Mi
+            cpu: 200m
+      - name : csi-nfsplugin
+        resource:
+          requests:
+            memory: 512Mi
+            cpu: 250m
+          limits:
+            memory: 1Gi
+            cpu: 500m
+      - name : liveness-prometheus
+        resource:
+          requests:
+            memory: 128Mi
+            cpu: 50m
+          limits:
+            memory: 256Mi
+            cpu: 100m
+    # Configure CSI CephFS plugin domainLabels
+    # labelPrefix: "topology.csi.ceph.com"
+    # pluginTolerations:
+    #   - operator: "Exists"
+    # pluginNodeAffinity: "role=storage-node; storage=rook, ceph"
+    # cephFSAttachRequired, if set to true, doesn't skip attach operation that otherwise could
+    # be avoided for CephFS PV (in cases of *BurstMode* RWX volumes). Default is 'false'.
+    cephFSAttachRequired: true
+    # Set logging level for csi containers maintained by the csi driver.
+    # Supported values from 0 to 5. 0 for general useful logs, 5 for trace level verbosity.
+    #logLevel: 0
+    # Set logging level for Kubernetes-csi sidecar containers.
+    # Supported values from 0 to 5. 0 for "only errors", 5 for "trace level verbosity".
+    #sidecarLogLevel: 0
+    # CSI RBD plugin daemonset update strategy, supported values are OnDelete and RollingUpdate.
+    # Default value is RollingUpdate.
+    #rbdPluginUpdateStrategy: OnDelete
+    # CSI CephFS plugin daemonset update strategy, supported values are OnDelete and RollingUpdate.
+    # Default value is RollingUpdate.
+    #cephFSPluginUpdateStrategy: OnDelete
+    # CSI NFS plugin daemonset update strategy, supported values are OnDelete and RollingUpdate.
+    # Default value is RollingUpdate.
+    #nfsPluginUpdateStrategy: OnDelete
+    # Allow starting unsupported ceph-csi image
+    allowUnsupportedVersion: false
+    # GRPC timeout for csi containers (in seconds). It should be >= 120. If this value is not set or is invalid, it's default to 150.
+    grpcTimeoutInSeconds: 150
+    # Probe timeout for csi containers (in seconds). It should be >= 60. If this value is not set or is invalid, it's default to 60.
+    providerTimeoutInSeconds: 60
+    # Set mount options for CephFS volumes as comma separated string of mount options.
+    # For more information on mount options see: https://docs.ceph.com/en/latest/man/8/mount.ceph/#options
+    # mountOptions: "mds_namespace=myfs"

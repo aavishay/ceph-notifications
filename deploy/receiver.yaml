@@ -1,0 +1,160 @@
+# Kubernetes manifests for the ceph-notifications receiver
+# Apply with:
+#   kubectl apply -f deploy/receiver.yaml
+#
+# Set IMAGE environment variable (e.g. via kustomize or envsubst) to your built image.
+# Example (using local build loaded into Minikube):
+#   export IMAGE=ceph-notifications:local
+#   envsubst < deploy/receiver.yaml | kubectl apply -f -
+#
+# Or just edit the image field below directly.
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ceph-notify-receiver
+  labels:
+    app: ceph-notify-receiver
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ceph-notify-receiver-config
+  labels:
+    app: ceph-notify-receiver
+data:
+  # Adjust any defaults here; they become environment variables in the pod.
+  PORT: "8080"
+  HEALTH_PATH: "/healthz"
+  METRICS_PATH: "/metrics"
+  NOTIFY_PATH: "/notify"
+  LOG_JSON: "false"
+  MAX_BODY_BYTES: "1048576"
+  SHUTDOWN_TIMEOUT: "10s"
+  LOG_REMOTE_ADDR: "true"
+  # If you want to enforce a shared secret from RGW -> receiver, uncomment and set:
+  # REQUIRE_AUTH_TOKEN: "change-me"
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ceph-notify-receiver
+  labels:
+    app: ceph-notify-receiver
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app: ceph-notify-receiver
+  template:
+    metadata:
+      labels:
+        app: ceph-notify-receiver
+    spec:
+      serviceAccountName: ceph-notify-receiver
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: receiver
+          # Replace this image reference with your registry path or use envsubst
+          image: "${IMAGE:-ceph-notifications:local}"
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: ceph-notify-receiver-config
+          ports:
+            - name: http
+              containerPort: 8080
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          # Optional: set REQUIRE_AUTH_TOKEN as a secret instead of configmap
+          # env:
+          #   - name: REQUIRE_AUTH_TOKEN
+          #     valueFrom:
+          #       secretKeyRef:
+          #         name: ceph-notify-receiver-secret
+          #         key: token
+          # Logging (stdout)
+          terminationMessagePolicy: FallbackToLogsOnError
+      terminationGracePeriodSeconds: 30
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ceph-notify-receiver
+  labels:
+    app: ceph-notify-receiver
+spec:
+  selector:
+    app: ceph-notify-receiver
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+  # ClusterIP is fine (RGW runs in-cluster). Change to NodePort/LoadBalancer if external.
+  type: ClusterIP
+
+---
+# Optional: NetworkPolicy to restrict access so only RGW (rook-ceph namespace) and
+# local namespace can reach the receiver. Uncomment to enable (requires CNI supporting policies).
+# Adjust 'namespaceSelector' label match to your rook-ceph namespace labels.
+# apiVersion: networking.k8s.io/v1
+# kind: NetworkPolicy
+# metadata:
+#   name: allow-rgw-to-receiver
+#   labels:
+#     app: ceph-notify-receiver
+# spec:
+#   podSelector:
+#     matchLabels:
+#       app: ceph-notify-receiver
+#   policyTypes:
+#     - Ingress
+#   ingress:
+#     - from:
+#         - podSelector: {} # same namespace (for debugging)
+#         - namespaceSelector:
+#             matchLabels:
+#               kubernetes.io/metadata.name: rook-ceph
+#       ports:
+#         - port: 8080
+#           protocol: TCP
+
+---
+# Optional Secret example (create before referencing in Deployment if you enable REQUIRE_AUTH_TOKEN)
+# apiVersion: v1
+# kind: Secret
+# metadata:
+#   name: ceph-notify-receiver-secret
+# type: Opaque
+# stringData:
+#   token: "change-me"
